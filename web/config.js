@@ -88,6 +88,37 @@
         EVENT_SCHEDULE_POLL_INTERVAL: 60000,
         EVENT_SCHEDULE_TICK_MS:       60000,
 
+        // ----------------------------------------------------------------
+        // 神輿 GPS 実位置表示（準備のみ・既定 OFF）
+        //   Traccar Client → Worker → GAS → 「位置ログ」の実位置を出す機能。
+        //   enabled: false の間は js/mikoshi-gps.js 自体が読み込まれず、
+        //   ネットワークリクエストも発生しない。接続手順は web/MIKOSHI_GPS.md。
+        // ----------------------------------------------------------------
+        MIKOSHI_GPS: {
+            /** 有効化スイッチ。true にするまでは完全に無効 */
+            enabled: false,
+            /** 'gas'（推奨: GAS読み取り専用エンドポイント）| 'gviz'（位置ログシートを直接読む・要シート公開） */
+            source: secrets.MIKOSHI_GPS_SOURCE || 'gas',
+            /** GAS 方式: web/gas-mikoshi-gps-latest.js を組み込んだ GAS の /exec URL */
+            gasUrl: secrets.MIKOSHI_GPS_GAS_URL || '',
+            /** gviz 方式: 位置ログ側スプレッドシートの ID（現在のマップの SHEET_ID とは別） */
+            sheetId: secrets.MIKOSHI_GPS_SHEET_ID || '',
+            sheetName: '位置ログ',
+            /** 位置の再取得間隔（ミリ秒） */
+            pollIntervalMs: 60000,
+            /** 最終更新からこの秒数を超えたら「更新が止まっています」表示にする */
+            staleAfterSec: 900,
+            /** 最終更新からこの秒数を超えたらマーカーを隠す（0 で常に表示） */
+            hideAfterSec: 7200,
+            /**
+             * gviz 方式専用: デバイスID → 神輿名の対応表。
+             * 実値は secrets.local.js 経由で渡すこと（このファイルに実IDを書かない）。
+             * 例: [{ id: '...', name: '○○神輿', emoji: '🏮' }]
+             * gas 方式では GAS 側で名前変換するため不要。
+             */
+            devices: secrets.MIKOSHI_GPS_DEVICES || []
+        },
+
         /** 災害時モード用シート（GAS setupDisasterSheets で作成。ローカル JSON フォールバックあり） */
         EVAC_PLACES_SHEET:   secrets.EVAC_PLACES_SHEET   || 'evacuation_places',
         EVAC_SHELTERS_SHEET: secrets.EVAC_SHELTERS_SHEET || 'evacuation_shelters',
