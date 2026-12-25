@@ -17,8 +17,13 @@ globalThis.document = {
 globalThis.window.__SHIMODA_MAP_CONFIG__ = { MIKOSHI_GPS: { enabled: false } };
 
 const { __testables } = await import('./mikoshi-gps.js');
-const { parseDate_, latestPerDeviceFromRows_, normalizeGasItems_, relativeJa_ } =
-  __testables;
+const {
+  parseDate_,
+  latestPerDeviceFromRows_,
+  normalizeGasItems_,
+  relativeJa_,
+  isAllowedGasUrl_
+} = __testables;
 
 let passed = 0;
 function check(name, fn) {
@@ -118,6 +123,20 @@ check('相対時刻の表記', () => {
   assert.equal(relativeJa_(new Date(now - 5 * 60_000), now), '5分前');
   assert.equal(relativeJa_(new Date(now - 3 * 3600_000), now), '3時間前');
   assert.equal(relativeJa_(new Date(now - 2 * 86400_000), now), '2日前');
+});
+
+// ---- isAllowedGasUrl_ ----
+check('GAS接続先は https の script.google.com のみ許可', () => {
+  assert.equal(
+    isAllowedGasUrl_('https://script.google.com/macros/s/AKfycEXAMPLE/exec'),
+    true
+  );
+  assert.equal(isAllowedGasUrl_('http://script.google.com/macros/s/x/exec'), false);
+  assert.equal(isAllowedGasUrl_('https://example.com/exec'), false);
+  assert.equal(isAllowedGasUrl_('https://script.google.com.evil.example/exec'), false);
+  assert.equal(isAllowedGasUrl_('javascript:alert(1)'), false);
+  assert.equal(isAllowedGasUrl_(''), false);
+  assert.equal(isAllowedGasUrl_(null), false);
 });
 
 console.log(`\n${passed} 件すべてパス`);

@@ -142,10 +142,21 @@ function ensureStyle_() {
 
 let jsonpSeq = 0;
 
+/** 接続先は https の GAS /exec URL のみ許可する（設定ミス・意図しない接続先の防止） */
+function isAllowedGasUrl_(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && /(^|\.)script\.google\.com$/.test(u.hostname);
+  } catch (_) {
+    return false;
+  }
+}
+
 function fetchViaGas_(conf) {
   return new Promise((resolve, reject) => {
-    if (!conf.gasUrl) {
-      reject(new Error('MIKOSHI_GPS.gasUrl が未設定です'));
+    if (!isAllowedGasUrl_(conf.gasUrl)) {
+      reject(new Error('MIKOSHI_GPS.gasUrl が未設定、または許可されていないURLです'));
       return;
     }
     const cbName = `__mikoshiGpsCb_${Date.now()}_${jsonpSeq++}`;
@@ -422,7 +433,8 @@ export const __testables = {
   parseDate_,
   latestPerDeviceFromRows_,
   normalizeGasItems_,
-  relativeJa_
+  relativeJa_,
+  isAllowedGasUrl_
 };
 
 /** 表示を止めてマーカーをすべて外す（通常は使用しない。コンソールからの手動停止用） */

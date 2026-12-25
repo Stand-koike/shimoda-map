@@ -12,6 +12,12 @@
  *            従来どおり saveLocation に流れます）
  *   追加2: mikoshiGpsLatest_() — 「位置ログ」シートから神輿ごとの最新位置を
  *          JSON / JSONP で返す読み取り専用処理
+ *   追加3: セキュリティ硬化（いずれも既定では現行どおりの動作）
+ *          - latest 応答の30秒キャッシュ＋走査行数の上限（クォータ保護）
+ *          - 応答項目の最小化（バッテリーは既定で返さない。デバイスIDは返さない）
+ *          - 書き込み側の共有シークレット検証フック（スクリプトプロパティ
+ *            未設定の間は無効。段階導入の手順は web/MIKOSHI_GPS.md）
+ *          - 座標・時刻の妥当性ガード（定数を設定したときだけ有効）
  *
  * デバイスID → 神輿名の対応表は GAS 側でのみ持ち、フロントエンドには
  * デバイスIDを渡しません。シート自体も公開不要です。
@@ -32,10 +38,11 @@
  *         "lat": 34.6745, "lng": 138.9479,
  *         "gpsTime": "2026-07-19T12:34:40+09:00",
  *         "receivedAt": "2026-07-19T12:34:45+09:00",
- *         "accuracy": 8, "speed": 1.2, "bearing": 90, "battery": 76
+ *         "accuracy": 8
  *       }
  *     ]
  *   }
+ *   （バッテリーは MIKOSHI_GPS_INCLUDE_BATTERY=true のときだけ追加されます）
  */
 
 // ======================================================================
@@ -54,19 +61,44 @@ var MIKOSHI_GPS_DEVICE_MAP = {
   // 例: '12345678': { key: 'mikoshi2', name: '二番神輿', emoji: '🏮' }
 };
 
+/** latest 応答のキャッシュ秒数。連打されてもシート全読みはこの間隔まで */
+var MIKOSHI_GPS_LATEST_CACHE_SEC = 30;
+/** latest が走査する最大行数（末尾から）。履歴が増えても処理量に上限を付ける */
+var MIKOSHI_GPS_LATEST_MAX_ROWS = 2000;
+/**
+ * 応答にバッテリー残量を含めるか。既定 false（公開する必要がない情報は出さない）。
+ * 地図側のポップアップは「値があれば表示」なので、false の間は表示されません。
+ */
+var MIKOSHI_GPS_INCLUDE_BATTERY = false;
+
 function mikoshiGpsLatest_(params) {
+  // 連打対策: 短時間の再リクエストにはキャッシュを返す。
+  // 位置受信（saveLocation）と同じ実行クォータを共有するため、読み取り側が
+  // クォータを食い潰して受信が止まる事態を避ける目的もあります。
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'mikoshi_gps_latest_v1';
+  var cached = cache.get(cacheKey);
+  if (cached) {
+    return mikoshiGpsRespond_(cached, params);
+  }
+
   var result = { ok: true, generatedAt: mikoshiGpsIso_(new Date()), items: [] };
 
   try {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName('位置ログ');
     if (sheet && sheet.getLastRow() >= 2) {
-      var values = sheet.getDataRange().getValues();
+      // 走査は末尾 MIKOSHI_GPS_LATEST_MAX_ROWS 行までに制限する
+      var lastRow = sheet.getLastRow();
+      var startRow = Math.max(2, lastRow - MIKOSHI_GPS_LATEST_MAX_ROWS + 1);
+      var numRows = lastRow - startRow + 1;
+      var values = sheet.getRange(startRow, 1, numRows, 9).getValues();
       var latestById = {};
 
       // 列: 0:受信日時 1:デバイスID 2:緯度 3:経度 4:GPS時刻
       //     5:精度(m) 6:速度 7:方角 8:バッテリー(%)
-      for (var i = 1; i < values.length; i++) {
+      //     （values は2行目以降のみを含むため i=0 から走査する）
+      for (var i = 0; i < values.length; i++) {
         var row = values[i];
         var id = String(row[1] == null ? '' : row[1]).trim();
         if (!id || !MIKOSHI_GPS_DEVICE_MAP[id]) continue;
@@ -98,27 +130,44 @@ function mikoshiGpsLatest_(params) {
       Object.keys(latestById).forEach(function (id) {
         var r = latestById[id];
         var meta = MIKOSHI_GPS_DEVICE_MAP[id];
-        result.items.push({
-          key: meta.key || id,
+        // 公開する項目は地図表示に必要なものだけに絞る。
+        // デバイスIDそのものは絶対に含めない（key は別名）。
+        var item = {
+          key: meta.key || 'mikoshi',
           name: meta.name || '神輿',
           emoji: meta.emoji || '🏮',
           lat: r.lat,
           lng: r.lng,
           gpsTime: r.gpsTime ? mikoshiGpsIso_(r.gpsTime) : '',
           receivedAt: r.receivedAt ? mikoshiGpsIso_(r.receivedAt) : '',
-          accuracy: r.accuracy === '' || r.accuracy == null ? '' : Number(r.accuracy),
-          speed: r.speed === '' || r.speed == null ? '' : Number(r.speed),
-          bearing: r.bearing === '' || r.bearing == null ? '' : Number(r.bearing),
-          battery: r.battery === '' || r.battery == null ? '' : Number(r.battery)
-        });
+          accuracy: r.accuracy === '' || r.accuracy == null ? '' : Number(r.accuracy)
+        };
+        if (MIKOSHI_GPS_INCLUDE_BATTERY) {
+          item.battery = r.battery === '' || r.battery == null ? '' : Number(r.battery);
+        }
+        result.items.push(item);
       });
     }
   } catch (err) {
+    // 内部エラーの詳細は応答に含めない（ログにのみ残す）
+    console.error('[MikoshiGPS] latest の生成に失敗', err);
     result.ok = false;
-    result.error = String(err && err.message ? err.message : err);
+    result.error = 'internal error';
   }
 
   var json = JSON.stringify(result);
+  if (result.ok) {
+    try {
+      cache.put(cacheKey, json, MIKOSHI_GPS_LATEST_CACHE_SEC);
+    } catch (cacheErr) {
+      console.warn('[MikoshiGPS] latest キャッシュ保存に失敗', cacheErr);
+    }
+  }
+  return mikoshiGpsRespond_(json, params);
+}
+
+/** JSON 文字列を JSON / JSONP で返す。callback は識別子パターンの場合のみ許可 */
+function mikoshiGpsRespond_(json, params) {
   var callback = params && params.callback ? String(params.callback) : '';
   if (/^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(callback)) {
     return ContentService.createTextOutput(callback + '(' + json + ')')
@@ -126,6 +175,82 @@ function mikoshiGpsLatest_(params) {
   }
   return ContentService.createTextOutput(json)
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * 【任意・既定では無効】書き込み側の共有シークレット検証
+ *
+ * 現行の認証はデバイスIDのみです。デバイスIDが漏れると、送信元URLを知る誰もが
+ * 偽の位置を書き込めてしまいます（なりすまし）。これを防ぐ追加策として、
+ * 送信に共有シークレット（合言葉）を要求できるようにするフックです。
+ *
+ * 有効化の手順（段階導入。本番へはまだ適用しないでください）:
+ *   1. GAS の「プロジェクトの設定 → スクリプト プロパティ」に
+ *      MIKOSHI_GPS_WRITE_SECRET = （推測されにくい長い文字列）を追加する
+ *   2. 送信経路（Cloudflare Worker の転送処理）で、転送リクエストに
+ *      token=<同じ文字列> パラメータを付けるよう Worker を変更する
+ *      （Traccar Client の送信URLに直接付けられる場合はそちらでも可）
+ *   3. Worker 変更を反映してから GAS を再デプロイする
+ *      ※順序を逆にすると、正規の送信まで弾かれて受信が止まります
+ *
+ * スクリプトプロパティが未設定の間、この関数は常に true を返し、
+ * 現行どおりデバイスIDのみの判定で動作します（挙動は変わりません）。
+ * 秘密の値をこのコード内に直接書かないでください。
+ */
+function mikoshiGpsWriteSecretOk_(p) {
+  var expected = '';
+  try {
+    expected = PropertiesService.getScriptProperties()
+      .getProperty('MIKOSHI_GPS_WRITE_SECRET') || '';
+  } catch (err) {
+    console.warn('[MikoshiGPS] スクリプトプロパティの取得に失敗', err);
+    return true; // 取得できない場合は現行動作を優先し、受信を止めない
+  }
+  if (!expected) return true; // 未設定 = 段階導入前。現行どおり
+
+  var given = String((p && (p.token || p.key)) || '');
+  if (given.length !== expected.length) return false;
+  var diff = 0;
+  for (var i = 0; i < expected.length; i++) {
+    diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+/**
+ * 【任意・既定では無効】書き込む座標と GPS 時刻の妥当性チェック
+ *
+ * なりすまし送信や端末の異常値で、あり得ない位置（遠方・未来時刻など）が
+ * 記録されるのを防ぐための追加ガードです。下の定数を設定したときだけ効きます。
+ * 未設定（null）の間は常に true を返し、現行の受信動作は変わりません。
+ *
+ * 有効化の例:
+ *   var bounds = { minLat: 34.60, maxLat: 34.75, minLng: 138.88, maxLng: 139.02 };
+ *   （下田市周辺に絞る例。祭りの行動範囲を確認してから設定してください）
+ *   時刻チェックは「GPS時刻が受信時刻より X 分以上未来 / Y 時間以上過去なら破棄」
+ */
+var MIKOSHI_GPS_WRITE_BOUNDS = null; // 例: { minLat: 34.60, maxLat: 34.75, minLng: 138.88, maxLng: 139.02 }
+var MIKOSHI_GPS_MAX_FUTURE_MIN = 0;  // 0 = 時刻チェック無効
+var MIKOSHI_GPS_MAX_AGE_HOURS = 0;   // 0 = 時刻チェック無効
+
+function mikoshiGpsWritePlausible_(lat, lon, gpsTime) {
+  if (MIKOSHI_GPS_WRITE_BOUNDS) {
+    var b = MIKOSHI_GPS_WRITE_BOUNDS;
+    if (lat < b.minLat || lat > b.maxLat || lon < b.minLng || lon > b.maxLng) {
+      return false;
+    }
+  }
+  var t = gpsTime instanceof Date && !isNaN(gpsTime.getTime()) ? gpsTime.getTime() : NaN;
+  if (isFinite(t)) {
+    var now = Date.now();
+    if (MIKOSHI_GPS_MAX_FUTURE_MIN > 0 && t > now + MIKOSHI_GPS_MAX_FUTURE_MIN * 60000) {
+      return false;
+    }
+    if (MIKOSHI_GPS_MAX_AGE_HOURS > 0 && t < now - MIKOSHI_GPS_MAX_AGE_HOURS * 3600000) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function mikoshiGpsToDate_(v) {
@@ -192,6 +317,12 @@ function doPost(e) {
 function saveLocation(p) {
   const id = String(p.id || p.deviceid || '');
 
+  // 【追加・任意】共有シークレット検証。スクリプトプロパティ未設定なら常に通過し、
+  // 現行の受信動作は変わりません（mikoshiGpsWriteSecretOk_ のコメント参照）。
+  if (!mikoshiGpsWriteSecretOk_(p)) {
+    return ContentService.createTextOutput('Invalid device');
+  }
+
   if (id !== 'YOUR_DEVICE_ID') {
     // ※適用時は本番で受け付けている実際のデバイスIDに戻してください
     return ContentService.createTextOutput('Invalid device');
@@ -222,6 +353,12 @@ function saveLocation(p) {
     gpsTime = Number.isFinite(n)
       ? new Date(n < 1e12 ? n * 1000 : n)
       : new Date(gpsTime);
+  }
+
+  // 【追加・任意】座標・時刻の妥当性ガード。定数未設定なら常に通過し、
+  // 現行の受信動作は変わりません（mikoshiGpsWritePlausible_ のコメント参照）。
+  if (!mikoshiGpsWritePlausible_(lat, lon, gpsTime instanceof Date ? gpsTime : null)) {
+    return ContentService.createTextOutput('Invalid location');
   }
 
   const lock = LockService.getScriptLock();
