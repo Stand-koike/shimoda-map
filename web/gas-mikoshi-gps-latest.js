@@ -12,7 +12,10 @@
  *            従来どおり saveLocation に流れます）
  *   追加2: mikoshiGpsLatest_() — 「位置ログ」シートから神輿ごとの最新位置を
  *          JSON / JSONP で返す読み取り専用処理
- *   追加3: セキュリティ硬化（いずれも既定では現行どおりの動作）
+ *   追加3: 「端末リスト」シートによる匿名端末の複数登録
+ *          （シートが無い間は従来どおり単一デバイスのみ受付。コード編集なしで
+ *            端末の追加・無効化・ID差し替えができます）
+ *   追加4: セキュリティ硬化（いずれも既定では現行どおりの動作）
  *          - latest 応答の30秒キャッシュ＋走査行数の上限（クォータ保護）
  *          - 応答項目の最小化（バッテリーは既定で返さない。デバイスIDは返さない）
  *          - 書き込み側の共有シークレット検証フック（スクリプトプロパティ
@@ -85,6 +88,8 @@ function mikoshiGpsLatest_(params) {
   var result = { ok: true, generatedAt: mikoshiGpsIso_(new Date()), items: [] };
 
   try {
+    // 表示対象は「端末リスト」シート（あれば）または対応表から決まる
+    var targets = mikoshiGpsDisplayTargets_();
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName('位置ログ');
     if (sheet && sheet.getLastRow() >= 2) {
@@ -101,7 +106,7 @@ function mikoshiGpsLatest_(params) {
       for (var i = 0; i < values.length; i++) {
         var row = values[i];
         var id = String(row[1] == null ? '' : row[1]).trim();
-        if (!id || !MIKOSHI_GPS_DEVICE_MAP[id]) continue;
+        if (!id || !targets[id]) continue;
 
         var lat = Number(row[2]);
         var lng = Number(row[3]);
@@ -129,7 +134,7 @@ function mikoshiGpsLatest_(params) {
 
       Object.keys(latestById).forEach(function (id) {
         var r = latestById[id];
-        var meta = MIKOSHI_GPS_DEVICE_MAP[id];
+        var meta = targets[id];
         // 公開する項目は地図表示に必要なものだけに絞る。
         // デバイスIDそのものは絶対に含めない（key は別名）。
         var item = {
@@ -215,6 +220,143 @@ function mikoshiGpsWriteSecretOk_(p) {
     diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
   }
   return diff === 0;
+}
+
+/**
+ * 【追加】「端末リスト」シートによる匿名端末の登録（コード編集なしで追加・差し替え）
+ *
+ * 運用想定: 祭り当日の時間帯だけ、特定の担当者に Traccar Client をオンにして
+ * もらいます。担当者は匿名とし、個人名はどこにも記録しません。各端末は
+ * 「デバイスID」と「神輿ラベル（表示名）」だけで識別します。
+ *
+ * スプレッドシートに「端末リスト」という名前のシートを作ると有効になります。
+ * 列（1行目は見出し）:
+ *   A: デバイスID   … Traccar Client に表示されるID（テキスト形式で入力）
+ *   B: 神輿ラベル   … 地図に出す名前（例「下田神輿」）。個人名は書かないこと
+ *   C: 有効         … TRUE（チェックあり）の端末だけを受け付け・表示する
+ *   D: 備考         … 任意。個人を特定できる情報は書かないこと
+ *
+ * 振る舞い:
+ *   - 「端末リスト」シートが無い間は、従来どおり単一デバイスのみ受け付けます
+ *     （この仕組みを導入しても、シートを作るまでは現行の動作と完全に同じです）
+ *   - シートがある間は、C列が有効な行のデバイスだけを受け付けます。
+ *     現在使っている端末も継続する場合は、そのIDをリストに1行入れてください
+ *   - Traccar Client を再インストールするとデバイスIDが変わります。その場合は
+ *     シートのA列を新しいIDに書き換えるだけで差し替え完了です（最大で
+ *     MIKOSHI_GPS_LIST_CACHE_SEC 秒後に反映されます）
+ *   - リストの読み取りに失敗した場合は、可用性を優先して従来の単一デバイス
+ *     判定にフォールバックします（祭り当日に受信が全滅するのを避けるため）
+ *
+ * シートは setupMikoshiGpsDeviceSheet() を実行して作ることもできますし、
+ * 手作業で同名シート＋見出し行を作っても構いません。
+ */
+var MIKOSHI_GPS_DEVICE_SHEET = '端末リスト';
+var MIKOSHI_GPS_LIST_CACHE_SEC = 60;
+
+/** 「端末リスト」を読んで [{ id, label, enabled }] を返す。シートが無い/読めない場合は null */
+function mikoshiGpsLoadDeviceList_() {
+  var cacheKey = 'mikoshi_gps_device_list_v1';
+  try {
+    var cached = CacheService.getScriptCache().get(cacheKey);
+    if (cached) return JSON.parse(cached);
+  } catch (cacheErr) {
+    console.warn('[MikoshiGPS] 端末リストキャッシュの取得に失敗', cacheErr);
+  }
+
+  var list = null;
+  try {
+    var sheet = SpreadsheetApp.getActiveSpreadsheet()
+      .getSheetByName(MIKOSHI_GPS_DEVICE_SHEET);
+    if (sheet && sheet.getLastRow() >= 2) {
+      var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues();
+      list = [];
+      for (var i = 0; i < values.length; i++) {
+        var idRaw = values[i][0];
+        if (idRaw == null || String(idRaw).trim() === '') continue;
+        var enabledRaw = values[i][2];
+        list.push({
+          id: String(idRaw).trim(),
+          label: values[i][1] == null ? '' : String(values[i][1]).trim(),
+          enabled:
+            enabledRaw === true ||
+            enabledRaw === 1 ||
+            String(enabledRaw).trim().toUpperCase() === 'TRUE'
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[MikoshiGPS] 端末リストの読み取りに失敗。従来判定にフォールバックします', err);
+    return null;
+  }
+
+  if (list) {
+    try {
+      CacheService.getScriptCache().put(cacheKey, JSON.stringify(list), MIKOSHI_GPS_LIST_CACHE_SEC);
+    } catch (cacheErr) {
+      console.warn('[MikoshiGPS] 端末リストキャッシュの保存に失敗', cacheErr);
+    }
+  }
+  return list;
+}
+
+/**
+ * 端末リストによる受付可否の判定（純粋関数）。
+ * 戻り値: true=受付可 / false=拒否 / null=リスト未設定（判定しない）
+ */
+function mikoshiGpsListVerdict_(list, deviceId) {
+  if (!list) return null;
+  var id = String(deviceId == null ? '' : deviceId).trim();
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === id) return !!list[i].enabled;
+  }
+  return false;
+}
+
+/**
+ * 表示対象（デバイスID → 表示情報）。
+ * 端末リストがある場合はリストの有効行から、無い場合は下の対応表から作る。
+ * key はデバイスIDとは無関係の連番にし、ID自体を表に出さない。
+ */
+function mikoshiGpsDisplayTargets_() {
+  var targets = {};
+  var list = mikoshiGpsLoadDeviceList_();
+  if (list) {
+    var n = 0;
+    list.forEach(function (row) {
+      if (!row.enabled) return;
+      n += 1;
+      targets[row.id] = {
+        key: 'mikoshi-' + n,
+        name: row.label || ('神輿' + n),
+        emoji: '🏮'
+      };
+    });
+    return targets;
+  }
+  Object.keys(MIKOSHI_GPS_DEVICE_MAP).forEach(function (id) {
+    var meta = MIKOSHI_GPS_DEVICE_MAP[id];
+    targets[id] = { key: meta.key || 'mikoshi', name: meta.name || '神輿', emoji: meta.emoji || '🏮' };
+  });
+  return targets;
+}
+
+/**
+ * 【任意】「端末リスト」シートを見出し付きで作成する補助関数。
+ * GAS エディタから手動で1回だけ実行してください。既にシートがある場合は何もしません。
+ * 作成直後の1行にはプレースホルダのIDが入ります。そのままでは誰の端末も
+ * 受け付けなくなるため、実行後は必ず A2 を実際のデバイスIDに書き換えてください
+ * （現在使っている端末を引き継ぐ場合は、そのIDを入れてください）。
+ */
+function setupMikoshiGpsDeviceSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss.getSheetByName(MIKOSHI_GPS_DEVICE_SHEET)) {
+    console.info('[MikoshiGPS] 「' + MIKOSHI_GPS_DEVICE_SHEET + '」シートは既にあります');
+    return;
+  }
+  var sheet = ss.insertSheet(MIKOSHI_GPS_DEVICE_SHEET);
+  sheet.appendRow(['デバイスID', '神輿ラベル', '有効', '備考（個人名は書かないこと）']);
+  sheet.appendRow(['YOUR_DEVICE_ID', '神輿', true, '']);
+  console.info('[MikoshiGPS] 「' + MIKOSHI_GPS_DEVICE_SHEET + '」を作成しました。A2 を実際のデバイスIDに書き換えてください');
 }
 
 /**
@@ -323,7 +465,14 @@ function saveLocation(p) {
     return ContentService.createTextOutput('Invalid device');
   }
 
-  if (id !== 'YOUR_DEVICE_ID') {
+  // 【追加】端末リスト方式: 「端末リスト」シートがある間は有効な行の端末だけを
+  // 受け付けます。シートが無い間は下の従来判定（単一デバイス）のみで、
+  // 現在の受信動作と完全に同じです。
+  var listVerdict = mikoshiGpsListVerdict_(mikoshiGpsLoadDeviceList_(), id);
+  if (listVerdict === false) {
+    return ContentService.createTextOutput('Invalid device');
+  }
+  if (listVerdict === null && id !== 'YOUR_DEVICE_ID') {
     // ※適用時は本番で受け付けている実際のデバイスIDに戻してください
     return ContentService.createTextOutput('Invalid device');
   }
