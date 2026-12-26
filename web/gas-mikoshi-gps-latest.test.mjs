@@ -41,15 +41,17 @@ function loadGas({ sheets = {}, scriptProps = {} } = {}) {
   return sandbox;
 }
 
-/** 「端末リスト」シートのモック。rows は見出しを除いた2次元配列 */
-function deviceSheet(rows) {
+/** シートのモック。rows は見出しを除いた2次元配列。要求された列数だけ返す */
+function sheetMock(rows) {
   return {
     getLastRow: () => rows.length + 1,
-    getRange: (startRow, _col, numRows, _numCols) => ({
-      getValues: () => rows.slice(0, numRows)
+    getRange: (_startRow, _col, numRows, numCols) => ({
+      getValues: () =>
+        rows.slice(0, numRows).map((r) => r.slice(0, numCols))
     })
   };
 }
+const deviceSheet = sheetMock;
 
 let passed = 0;
 function check(name, fn) {
@@ -127,6 +129,48 @@ check('リストが無い場合は対応表（プレースホルダ）にフォ�
   const gas = loadGas();
   const targets = gas.mikoshiGpsDisplayTargets_();
   assert.deepEqual(Object.keys(targets), ['YOUR_DEVICE_ID']);
+});
+
+check('列E（名称）があっても判定は変わらず、名称は表示対象に含まれない', () => {
+  const gas = loadGas({
+    sheets: {
+      '端末リスト': deviceSheet([
+        ['dev-aaa', '一番神輿', true, '現在の端末', '内部メモ:担当A'],
+        ['dev-bbb', '二番神輿', false, '', '内部メモ:担当B']
+      ])
+    }
+  });
+  const list = gas.mikoshiGpsLoadDeviceList_();
+  assert.equal(gas.mikoshiGpsListVerdict_(list, 'dev-aaa'), true);
+  assert.equal(gas.mikoshiGpsListVerdict_(list, 'dev-bbb'), false);
+  const targetsJson = JSON.stringify(gas.mikoshiGpsDisplayTargets_());
+  assert.ok(!targetsJson.includes('内部メモ'), 'E列の内容が表示対象に混入してはいけない');
+  assert.ok(!targetsJson.includes('担当A'));
+  assert.ok(!targetsJson.includes('担当B'));
+});
+
+check('?action=latest の応答にデバイスIDと列E（名称）が含まれない', () => {
+  const gas = loadGas({
+    sheets: {
+      '端末リスト': deviceSheet([
+        ['dev-aaa', '一番神輿', true, '現在の端末', '内部メモ:担当A']
+      ]),
+      '位置ログ': sheetMock([
+        ['2026-07-19 12:00:00', 'dev-aaa', 34.6700, 138.9400, '2026-07-19 12:00:00', 10, 0, 0, 90],
+        ['2026-07-19 12:05:00', 'dev-aaa', 34.6745, 138.9479, '2026-07-19 12:05:00', 8, 1.2, 90, 76]
+      ])
+    }
+  });
+  const out = gas.mikoshiGpsLatest_({});
+  const text = out._text;
+  const json = JSON.parse(text);
+  assert.equal(json.ok, true);
+  assert.equal(json.items.length, 1);
+  assert.equal(json.items[0].name, '一番神輿');
+  assert.equal(json.items[0].lat, 34.6745);
+  assert.ok(!text.includes('dev-aaa'), 'デバイスIDが応答に含まれてはいけない');
+  assert.ok(!text.includes('内部メモ'), '列E（名称）が応答に含まれてはいけない');
+  assert.ok(!('battery' in json.items[0]), 'バッテリーは既定では返さない');
 });
 
 console.log(`\n${passed} 件すべてパス`);

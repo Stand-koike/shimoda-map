@@ -137,6 +137,7 @@ function mikoshiGpsLatest_(params) {
         var meta = targets[id];
         // 公開する項目は地図表示に必要なものだけに絞る。
         // デバイスIDそのものは絶対に含めない（key は別名）。
+        // 端末リストの E列（名称・内部用）は読み取っていないため、応答に含まれることはない。
         var item = {
           key: meta.key || 'mikoshi',
           name: meta.name || '神輿',
@@ -235,6 +236,12 @@ function mikoshiGpsWriteSecretOk_(p) {
  *   B: 神輿ラベル   … 地図に出す名前（例「下田神輿」）。個人名は書かないこと
  *   C: 有効         … TRUE（チェックあり）の端末だけを受け付け・表示する
  *   D: 備考         … 任意。個人を特定できる情報は書かないこと
+ *   E: 名称         … 端末の持ち主など内部管理用。運営の都合で使う列です
+ *
+ * 【E列（名称）の扱いについて】
+ * E列は内部管理専用です。このコードは端末リストの A〜C 列しか読み取らず、
+ * D列・E列は読み取りもしません。そのため名称が受付判定に影響することはなく、
+ * ?action=latest の応答や地図に表示されることも決してありません。
  *
  * 振る舞い:
  *   - 「端末リスト」シートが無い間は、従来どおり単一デバイスのみ受け付けます
@@ -268,6 +275,8 @@ function mikoshiGpsLoadDeviceList_() {
     var sheet = SpreadsheetApp.getActiveSpreadsheet()
       .getSheetByName(MIKOSHI_GPS_DEVICE_SHEET);
     if (sheet && sheet.getLastRow() >= 2) {
+      // 読み取るのは A〜C 列のみ。D列（備考）・E列（名称・内部用）は
+      // 意図的に読み取らない（判定にも表示にも一切使わないため）
       var values = sheet.getRange(2, 1, sheet.getLastRow() - 1, 3).getValues();
       list = [];
       for (var i = 0; i < values.length; i++) {
@@ -354,8 +363,8 @@ function setupMikoshiGpsDeviceSheet() {
     return;
   }
   var sheet = ss.insertSheet(MIKOSHI_GPS_DEVICE_SHEET);
-  sheet.appendRow(['デバイスID', '神輿ラベル', '有効', '備考（個人名は書かないこと）']);
-  sheet.appendRow(['YOUR_DEVICE_ID', '神輿', true, '']);
+  sheet.appendRow(['デバイスID', '神輿ラベル', '有効', '備考', '名称（内部用・地図には出ません）']);
+  sheet.appendRow(['YOUR_DEVICE_ID', '神輿', true, '', '']);
   console.info('[MikoshiGPS] 「' + MIKOSHI_GPS_DEVICE_SHEET + '」を作成しました。A2 を実際のデバイスIDに書き換えてください');
 }
 
