@@ -17,5 +17,13 @@ window.__SHIMODA_MAP_SECRETS__ = {
     /** 指定避難所シート名（既定: evacuation_shelters）。省略可。 */
     EVAC_SHELTERS_SHEET: 'evacuation_shelters',
     /** AED設置箇所シート名（既定: aed_locations）。省略可。 */
-    AED_SHEET: 'aed_locations'
+    AED_SHEET: 'aed_locations',
+    /**
+     * 神輿 GPS 実位置表示（任意・未設定なら無効のまま。手順: web/MIKOSHI_GPS.md）
+     * 本番（GitHub Pages）では Actions の Repository secrets から別途渡す必要があります。
+     * デバイスIDなどの実値はこのサンプルに書かず、実ファイル（secrets.local.js）でのみ設定してください。
+     */
+    // MIKOSHI_GPS_SOURCE: 'gas',
+    // MIKOSHI_GPS_GAS_URL: 'YOUR_GAS_WEBAPP_EXEC_URL',
+    // MIKOSHI_GPS_SHEET_ID: 'YOUR_LOCATION_LOG_SPREADSHEET_ID'
 };

@@ -3778,6 +3778,12 @@ const MapModule = {
                 import('./js/mikoshi-main-map.js')
                     .then((mod) => mod.attachToMainMap(this._map))
                     .catch((e) => console.warn('[Mikoshi]', e));
+                /* 神輿GPS実位置（準備のみ・既定OFF）: enabled のときだけ読み込む。OFF時は一切実行されない。手順は web/MIKOSHI_GPS.md */
+                if (window.__SHIMODA_MAP_CONFIG__?.MIKOSHI_GPS?.enabled) {
+                    import('./js/mikoshi-gps.js')
+                        .then((mod) => mod.attachMikoshiGps(this._map))
+                        .catch((e) => console.warn('[MikoshiGPS]', e));
+                }
             } catch (e) {
                 console.error('[MapModule] レイヤー初期化エラー:', e);
             }
