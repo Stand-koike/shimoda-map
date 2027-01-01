@@ -89,18 +89,19 @@
         EVENT_SCHEDULE_TICK_MS:       60000,
 
         // ----------------------------------------------------------------
-        // 神輿 GPS 実位置表示（準備のみ・既定 OFF）
+        // 神輿 GPS 実位置表示（GAS 方式・既定 ON）
         //   Traccar Client → Worker → GAS → 「位置ログ」の実位置を出す機能。
-        //   enabled: false の間は js/mikoshi-gps.js 自体が読み込まれず、
-        //   ネットワークリクエストも発生しない。接続手順は web/MIKOSHI_GPS.md。
+        //   enabled: false にすると js/mikoshi-gps.js 自体が読み込まれず、
+        //   ネットワークリクエストも発生しない。手順・切り戻しは web/MIKOSHI_GPS.md。
+        //   gasUrl の /exec は認証なしの公開読み取り先（秘密ではない）。
         // ----------------------------------------------------------------
         MIKOSHI_GPS: {
-            /** 有効化スイッチ。true にするまでは完全に無効 */
-            enabled: false,
+            /** 有効化スイッチ。false にするとモジュール未読込（切り戻し） */
+            enabled: true,
             /** 'gas'（推奨: GAS読み取り専用エンドポイント）| 'gviz'（位置ログシートを直接読む・要シート公開） */
             source: secrets.MIKOSHI_GPS_SOURCE || 'gas',
-            /** GAS 方式: web/gas-mikoshi-gps-latest.js を組み込んだ GAS の /exec URL */
-            gasUrl: secrets.MIKOSHI_GPS_GAS_URL || '',
+            /** GAS 方式: 読み取り専用 /exec URL（secrets があれば優先、空なら本番フォールバック） */
+            gasUrl: secrets.MIKOSHI_GPS_GAS_URL || 'https://script.google.com/macros/s/AKfycby6BwuwRePbxkanUcXlYrmIxmith3W5MYSicWyA7fGAA4zzIZA-6grJteJqd5LOSYM0hw/exec',
             /** gviz 方式: 位置ログ側スプレッドシートの ID（現在のマップの SHEET_ID とは別） */
             sheetId: secrets.MIKOSHI_GPS_SHEET_ID || '',
             sheetName: '位置ログ',

@@ -2,8 +2,9 @@
 
 Traccar Client（iPhone）→ Cloudflare Worker → GAS → 「位置ログ」シートに記録されている神輿の実位置を、下田マップ上に自動表示するための準備と、接続・有効化の手順です。
 
-> **現在の状態: 準備のみ完了・未接続（無効）**
-> マップ側のコードは用意しましたが、`CONFIG.MIKOSHI_GPS.enabled` が `false` のため、**何も動作しません**。このドキュメントの手順を実施するまでは、訪問者の画面は従来と完全に同じです。
+> **現在の状態: GAS 方式で接続済み・表示 ON**
+> `CONFIG.MIKOSHI_GPS.enabled` は `true` です。マップは本番 GAS の `?action=latest` を 60 秒ごとに取得し、鮮度条件を満たす点だけマーカー表示します。
+> **止めるとき**: `web/config.js` の `MIKOSHI_GPS.enabled` を `false` にしてデプロイすれば、モジュール自体が読み込まれなくなります。
 
 ---
 
@@ -11,9 +12,9 @@ Traccar Client（iPhone）→ Cloudflare Worker → GAS → 「位置ログ」�
 
 | ファイル | 内容 |
 |---|---|
-| `web/js/mikoshi-gps.js` | 実位置の取得・描画モジュール。有効化されたときだけ読み込まれます |
-| `web/gas-mikoshi-gps-latest.js` | GAS に追加する「最新位置」読み取り専用エンドポイントのコード案（**未適用**） |
-| `web/config.js` の `MIKOSHI_GPS` | 設定ブロック（`enabled: false` が既定） |
+| `web/js/mikoshi-gps.js` | 実位置の取得・描画モジュール。`enabled` のときだけ読み込まれます |
+| `web/gas-mikoshi-gps-latest.js` | GAS に追加する「最新位置」読み取り専用エンドポイントのコード案（本番 GAS には適用済み） |
+| `web/config.js` の `MIKOSHI_GPS` | 設定ブロック（`enabled: true`、`gasUrl` に本番 `/exec` フォールバックあり） |
 | `web/js/mikoshi-gps.test.mjs` | 内部ロジックの単体テスト（`node web/js/mikoshi-gps.test.mjs`） |
 
 ## 全体の流れ（有効化後）
@@ -40,52 +41,35 @@ iPhone (Traccar Client)
 
 ---
 
-## 有効化手順（推奨: GAS方式）
+## 接続の仕組み（本番）
 
-### 手順1. GAS に読み取り専用エンドポイントを追加する
+マップは GAS 方式で本番 `/exec` に接続しています。
 
-> この作業は本番 GAS の変更です。**現在のコードを必ずバックアップ**してから行ってください。
+1. **`web/config.js`**: `MIKOSHI_GPS.enabled: true`、`source: 'gas'`
+2. **`gasUrl`**: `secrets.MIKOSHI_GPS_GAS_URL` があればそれを使い、無ければ `config.js` 内の本番 `/exec` フォールバックを使う
+   - `/exec` URL は認証なしの公開読み取り先であり、秘密情報ではありません（訪問者のブラウザにも出ます）
+3. **GitHub Actions（任意）**: `.github/workflows/pages.yml` は Actions secret `MIKOSHI_GPS_GAS_URL` を読めます。**値が空のときはキー自体を出さず**、上記フォールバックを上書きしません。URL を差し替えるときだけ secret を設定してください
 
-1. 位置情報受信用の GAS プロジェクト（現在の v4 コードが動いているもの）を開く
+### ローカルでマップ表示を確認する
+
+1. `web/secrets.local.js` に Mapbox 等の必須値を入れる（神輿 GPS 用の追記は任意。未設定なら `config.js` のフォールバック URL を使います）
+2. `web/` をローカル配信して開く（`python -m http.server 8080` など）
+   - コンソールに `[MikoshiGPS]` のエラーが出ず、既存マップが動いていればOK
+   - 最終更新が `hideAfterSec`（既定2時間）より古い点は意図的に非表示です。新鮮な点がシートにあれば、神輿マーカー（赤いピル型・🏮）が出ます
+
+### GAS エンドポイントを再適用・差し替えるとき
+
+> 本番 GAS の変更です。**現在のコードを必ずバックアップ**してから行ってください。
+
+1. 位置情報受信用の GAS プロジェクトを開く
 2. 現在のコード全体をコピーして手元に保存する（切り戻し用）
 3. `web/gas-mikoshi-gps-latest.js` の内容を、現在のコードと置き換える
-   - 中身は現行 v4 と同一で、追加は **`doGet` 先頭の `action=latest` 分岐** と末尾付近の読み取り専用関数のみです
+   - 追加の中心は **`doGet` 先頭の `action=latest` 分岐** と読み取り専用関数です
    - Traccar からの通常リクエスト（`action` パラメータなし）は従来どおり処理されます
-4. ファイル内の置き換えを2か所行う
-   - `MIKOSHI_GPS_DEVICE_MAP` の `'YOUR_DEVICE_ID'` → Traccar Client に設定している実際のデバイスID。`name` は地図に出す神輿名に変更
-   - `saveLocation` 内の `id !== 'YOUR_DEVICE_ID'` → **現在受け付けている実際のデバイスIDに戻す**（戻し忘れると位置受信が全て止まります）
-5. デプロイを更新する
-   - 「デプロイを管理」→ 現在のデプロイを編集 → バージョン「新しいバージョン」でデプロイ
-   - **新しいデプロイを作り直すと URL が変わり、Worker 側の設定変更が必要になります**。必ず既存デプロイの新バージョンにしてください（URL は変わりません）
-6. 動作確認: ブラウザで `{ウェブアプリのURL}?action=latest` を開き、JSON が返ること、神輿の最新位置が入っていることを確認する
-   - この時点で位置情報の受信（シートへの追記）が従来どおり動いていることも、Traccar 送信で1件確認してください
-
-### 手順2. ローカルでマップ表示を確認する
-
-1. `web/secrets.local.js`（Git 管理外）に追記する
-   ```js
-   MIKOSHI_GPS_GAS_URL: '手順1のウェブアプリURL（/exec）'
-   ```
-   ※ `secrets.local.js` は `{ ... }` のオブジェクト形式です。既存キーの末尾にカンマを足して追加してください
-2. `web/config.local.js`（Git 管理外・新規作成）で一時的に有効化する
-   ```js
-   window.__SHIMODA_MAP_CONFIG__.MIKOSHI_GPS.enabled = true;
-   ```
-3. `web/` をローカル配信して開く（`python -m http.server 8080` など）
-   - 神輿マーカー（赤いピル型・🏮）が最新位置に出て、タップで「最終更新 ○分前」等が出ればOK
-   - 確認後は `config.local.js` を削除するか `enabled` 行を消す
-
-### 手順3. 本番（GitHub Pages）で有効化する
-
-本番の `secrets.local.js` は GitHub Actions が自動生成するため、以下の3点が必要です。
-
-1. **Actions シークレット登録**: リポジトリ Settings → Secrets and variables → Actions に `MIKOSHI_GPS_GAS_URL`（GAS の `/exec` URL）を追加
-2. **`.github/workflows/pages.yml` の変更**: `secrets.local.js` 生成部分に2か所追加
-   - `env:` に `MIKOSHI_GPS_GAS_URL: ${{ secrets.MIKOSHI_GPS_GAS_URL }}` を追加
-   - 生成コード側で `MIKOSHI_GPS_GAS_URL` を読み取り、`window.__SHIMODA_MAP_SECRETS__` の出力に含める
-3. **`web/config.js` の変更**: `MIKOSHI_GPS.enabled` を `false` → `true` に変更してコミット
-
-手順2のローカル確認で問題がなければ、この3点をまとめて1つのPRにすると切り戻しも簡単です。
+4. デバイスIDまわりの置き換えを忘れない（`'YOUR_DEVICE_ID'` を実IDに戻す。戻し忘れると位置受信が全て止まります）
+5. 既存デプロイの**新バージョン**としてデプロイする（新規デプロイだと URL が変わり Worker 設定変更が必要）
+6. `{ウェブアプリのURL}?action=latest` で JSON が返ることを確認する
+7. `/exec` URL が変わった場合のみ、`web/config.js` のフォールバックと（使うなら）Actions secret を更新する
 
 ---
 
@@ -159,8 +143,8 @@ GAS を変更したくない場合の方式です。**位置ログの全履歴�
 
 ## 無効化・切り戻し
 
-- **マップ側**: `web/config.js` の `MIKOSHI_GPS.enabled` を `false` に戻してデプロイすれば即座に無効化されます（モジュール自体が読み込まれなくなります）
-- **GAS側**: 手順1の2.で保存したバックアップのコードに戻し、既存デプロイの新バージョンとして再デプロイしてください
+- **マップ側（推奨）**: `web/config.js` の `MIKOSHI_GPS.enabled` を `false` に戻してデプロイすれば即座に無効化されます（モジュール自体が読み込まれなくなります）
+- **GAS側**: 差し替え前に保存したバックアップのコードに戻し、既存デプロイの新バージョンとして再デプロイしてください
 
 ## セキュリティについて
 
