@@ -19,8 +19,9 @@ window.__SHIMODA_MAP_SECRETS__ = {
     /** AED設置箇所シート名（既定: aed_locations）。省略可。 */
     AED_SHEET: 'aed_locations',
     /**
-     * 神輿 GPS 実位置表示（任意・未設定なら無効のまま。手順: web/MIKOSHI_GPS.md）
-     * 本番（GitHub Pages）では Actions の Repository secrets から別途渡す必要があります。
+     * 神輿 GPS 実位置表示（任意。手順: web/MIKOSHI_GPS.md）
+     * 未設定なら config.js の本番 /exec フォールバックを使う。
+     * Actions secret を使う場合も、空の値はキーを出さない（フォールバックを上書きしない）。
      * デバイスIDなどの実値はこのサンプルに書かず、実ファイル（secrets.local.js）でのみ設定してください。
      */
     // MIKOSHI_GPS_SOURCE: 'gas',
